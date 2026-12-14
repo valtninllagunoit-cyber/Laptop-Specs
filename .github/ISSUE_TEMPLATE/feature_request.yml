@@ -1,0 +1,32 @@
+name: Feature request
+description: Submit a sanitized feature request
+body:
+  - type: markdown
+    attributes:
+      value: "Do not upload real screenshots, serials, account or tenant identifiers, secrets or raw logs. Use SECURITY.md for vulnerabilities."
+  - type: input
+    id: revision
+    attributes:
+      label: Application revision and Windows version
+      description: "Use non-identifying values only. For ideas, enter not applicable."
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Description and expected behavior
+      description: "Describe the problem or proposal, affected category and sanitized reproduction."
+    validations:
+      required: true
+  - type: textarea
+    id: validation
+    attributes:
+      label: Validation and limitations
+      description: "Distinguish physical results from synthetic tests. Hardware compatibility reports should describe GPU/storage topology and DPI without serials."
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy
+      options:
+        - label: "I reviewed this report and any attachments for private information and secrets."
+          required: true

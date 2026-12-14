@@ -1,0 +1,5 @@
+# Example only; this filename does not enable CODEOWNERS.
+# Replace the placeholder and save as .github/CODEOWNERS before publication.
+# Enable required code-owner review in GitHub rules too.
+* @YOUR_GITHUB_USERNAME
+/.github/ @YOUR_GITHUB_USERNAME

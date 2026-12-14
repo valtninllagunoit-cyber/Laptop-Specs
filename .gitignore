@@ -1,0 +1,88 @@
+/Build/
+/Samples/
+/Evidence/
+/Tests/Dependencies/
+/Tests/*.log
+/Tests/*.json
+/Tests/*.png
+/Tests/Current-*.txt
+/Portable/LAPTOP SPEC/Logs/
+/Portable/LAPTOP SPEC/LAPTOP REPORTS/
+/docs/USB-Intelligence-Audits/
+/docs/USB-Post-Test-*/
+*.zip
+/.tools/
+/LaptopSpecs.V2/**/bin/
+/LaptopSpecs.V2/**/obj/
+/LaptopSpecs.V2/artifacts/
+/LaptopSpecs.V2/.nuget/
+/LaptopSpecs.V2/Working/
+/LaptopSpecs.V2/LAPTOP REPORTS/
+/LaptopSpecs.V2/Logs/
+/LaptopSpecs.V2/PrivateStaging/
+*.user
+*.pfx
+*.p12
+.env
+.env.*
+
+# Developer output, local credentials and private inspection data
+**/bin/
+**/obj/
+**/.vs/
+**/.idea/
+**/TestResults/
+**/Working/
+**/PrivateStaging/
+**/Logs/
+**/LAPTOP REPORTS/
+**/Incomplete Inspections/
+**/RecoveredScreenshots/
+**/Screenshots/
+**/DiagnosticExports/
+*.log
+*.trx
+*.dmp
+*.tmp
+*.temp
+*.bak
+*.dll
+*.exe
+*.pdb
+*.key
+*.pem
+*.snk
+*.publishsettings
+*.suo
+*.userosscache
+*.sln.docstates
+.env
+.env.*
+!.env.example
+appsettings.Local.json
+NuGet.Config.local
+# Operator output and local launch helpers, never regression source
+/Tests/*Results*.txt
+/Tests/*RESULT*.txt
+/Tests/RUN_APPROVED_*.cmd
+/Tests/VALIDATE_ADMIN_*.cmd
+
+# Local agent/account configuration
+/.codex/
+/.agents/
+/.aws/
+/.ssh/
+/.azure/
+# Private engineering reports remain local; tracked history needs separate review.
+/docs/*.md
+/LaptopSpecs.V2/docs/*.md
+# Only sanitized documentation at these build-required paths is proposed publicly.
+!/LaptopSpecs.V2/docs/Hybrid-Release-Notes.md
+!/LaptopSpecs.V2/docs/Alpha3-Physical-Test-Checklist.md
+!/LaptopSpecs.V2/docs/Automation-Protocol.md
+**/battery-report*.html
+**/Battery Report.html
+**/dsregcmd-status*.txt
+
+**/__pycache__/
+*.py[cod]

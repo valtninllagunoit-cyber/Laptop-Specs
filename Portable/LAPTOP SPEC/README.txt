@@ -1,0 +1,11 @@
+﻿PORTABLE LAPTOP INSPECTION - VERSION 1.6.4 RC
+Start START_LAPTOP_TEST.bat from its own folder in an interactive Windows desktop. Uses built-in Windows PowerShell 5.1 with normal UAC; limited mode remains available. No installation or security setting changes.
+Workflow: UAC -> private native-report staging consent -> automatic collection/capture -> unified review -> Review save plan / redact -> one final approval -> verified save -> success screen -> explicit close.
+Reports stay in LAPTOP REPORTS beside this application, with launch-volume identity checks. Existing completed reports and incomplete evidence are preserved.
+Hardware images default to retention after final privacy review. Sensitive originals default to exclusion; the save plan identifies every choice/reason. Inspect System Information and native battery images for identifiers. The separate checkbox controls complete private registration TEXT, not hardware images.
+Review all images, device coverage and warnings. Optional image/text exports require separate privacy approval and do not change completed reports. Redaction produces reviewed copies, leaving originals untouched.
+Per-device GPU/disk evidence requires correct page/model identification. Missing/ambiguous matches need targeted retry or assisted capture. Device Manager sections are optional. Native battery images depict the actual generated HTML; original HTML/XML are retained where available. Detection/calculated health is not a functional test.
+Registration uses dsregcmd /status under the actual token. Administrator WorkplaceJoined does not verify normal-user workplace accounts; cloud Autopilot remains NOT VERIFIED. Real console capture requires an owned standalone conhost. Terminal hosting can prevent it; supplemental projections remain separately labeled.
+Reports include offline HTML, specifications text, raw inspection JSON, screenshot manifest, native battery files where available and SHA-256 integrity inventory. Full reports are PRIVATE.
+Automated fixture/UI tests do not prove live multi-device, battery or console screenshot success. Physical USB behavior and new capture paths require separately authorized live validation. Record physical acceptance results using Docs/Physical-Retest-Checklist.md.
+See Docs/Operation-and-Validation.md for exact next-test instructions and limitations.

@@ -1,0 +1,3 @@
+# Controlled physical acceptance checklist
+
+Use a fresh versioned deployment after explicit authorization; verify hash and manifest. Preserve all prior workspaces. Record Windows/runtime/DPI and device topology. Exercise each internal drive and physical GPU, msinfo32, CPU, Memory, Advanced Display, battery report, winver, Activation and genuine dsregcmd console capture. Verify per-target previews, retry preservation, cancellation and media failure recovery. Review privacy/retention and authorize final save manually; independently verify final report hashes. Fixtures do not certify hardware. Do not upload private evidence.
