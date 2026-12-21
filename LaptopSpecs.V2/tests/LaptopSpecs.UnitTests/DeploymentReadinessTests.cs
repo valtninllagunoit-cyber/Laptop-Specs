@@ -28,7 +28,7 @@ public sealed class DeploymentReadinessTests
         var root=Path.Combine(Path.GetTempPath(),"LaptopSpecs-Trace-Fixtures",Guid.NewGuid().ToString("N"));
         var tasks=Enumerable.Range(0,12).Select(i=>CaptureJournal.WriteAsync(root,"abcdef123456",new("attempt-"+i,"GPU","opaque-device","Automatic","Window identification","Failed",i,"Fixture owner@example.test C:\\Users\\private\\secret.txt 12345678-1234-1234-1234-123456789012")));
         await Task.WhenAll(tasks);
-        var file=Path.Combine(root,"Logs","abcdef123456-operations.jsonl");var lines=File.ReadAllLines(file);Assert.Equal(12,lines.Length);
+        var file=PerformanceJournal.Timeline(root,"abcdef123456");var lines=File.ReadAllLines(file);Assert.Equal(12,lines.Length);
         foreach(var line in lines){using var json=JsonDocument.Parse(line);Assert.Equal("abcdef123456",json.RootElement.GetProperty("InspectionId").GetString());Assert.DoesNotContain("owner@example.test",line);Assert.DoesNotContain("secret.txt",line);Assert.DoesNotContain("12345678-1234",line);}
         await CaptureJournal.WriteAsync(root,"abcdef123456",new("assisted","GPU","opaque-device","Technician-assisted","Attempt","Cancelled",4));
         Assert.Equal(13,File.ReadAllLines(file).Length);Assert.Contains("Technician-assisted",File.ReadAllText(file));

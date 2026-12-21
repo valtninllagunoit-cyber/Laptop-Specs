@@ -1,4 +1,4 @@
-function Get-DeviceManagerSections15 {
+﻿function Get-DeviceManagerSections15 {
     @('Display adapters','Disk drives','Processors','Batteries','Cameras','Keyboards','Mice and other pointing devices','Network adapters','Sound, video and game controllers','Universal Serial Bus controllers','Other devices')
 }
 function Select-DeviceManagerSection15([IntPtr]$Handle,[string]$Section) {
@@ -22,6 +22,10 @@ function Get-BatteryTiles15([int]$Width,[int]$Height,[int]$ViewportWidth,[int]$V
     if($xs.Count*$ys.Count -gt 64){throw 'Battery table exceeds viewport capture budget'}
     foreach($y in $ys){foreach($x in $xs){[pscustomobject]@{X=$x;Y=$Top+$y}}}
 }
+# The table's right edge and the document width must both fit the visible viewport (CSS pixels).
+function Test-BatteryViewportFit15([int]$TableRight,[int]$DocumentWidth,[int]$ViewportWidth) {
+    $ViewportWidth -gt 0 -and $TableRight -le $ViewportWidth -and $DocumentWidth -le $ViewportWidth
+}
 function Invoke-BatterySta15($Record,$Reports,$StageRelative,$Mode) {
     if ([Threading.Thread]::CurrentThread.ApartmentState -eq 'STA') {if($Mode -eq 'Automatic'){return Invoke-NativeBatteryCapture15 $Record $Reports $StageRelative};return Invoke-AssistedBattery15 $Record $Reports $StageRelative}
     $runspace=[RunspaceFactory]::CreateRunspace();$runspace.ApartmentState='STA';$runspace.ThreadOptions='ReuseThread';$runspace.Open();$ps=[PowerShell]::Create();$ps.Runspace=$runspace
@@ -29,6 +33,22 @@ function Invoke-BatterySta15($Record,$Reports,$StageRelative,$Mode) {
         $null=$ps.AddScript('param($scripts,$record,$reports,$stage,$mode);. (Join-Path $scripts "Core.ps1");. (Join-Path $scripts "ScreenshotCapture.ps1");if($mode -eq "Automatic"){Invoke-NativeBatteryCapture15 $record $reports $stage}else{Invoke-AssistedBattery15 $record $reports $stage}').AddArgument($PSScriptRoot).AddArgument($Record).AddArgument($Reports).AddArgument($StageRelative).AddArgument($Mode)
         $result=$ps.Invoke();if($ps.HadErrors){throw ($ps.Streams.Error | Out-String)};return $result
     }finally{$ps.Dispose();$runspace.Dispose()}
+}
+function Find-InstalledBatterySection43($Heading) {
+    # Only inspect siblings of Installed batteries. A later usage/history table
+    # cannot establish that a pack is installed now.
+    for($node=$Heading.NextSibling;$node;$node=$node.NextSibling){
+        if($node.TagName -in 'H1','H2'){break}
+        $text=([string]$node.InnerText -replace '\s+',' ').Trim()
+        if($text -match '^No batteries are currently installed\.?$'){
+            return [pscustomobject]@{Element=$node;Kind='NoInstalledBatteries'}
+        }
+        if($node.TagName -eq 'TABLE' -and $text -match '\bBATTERY\s+[0-9]+\b|DESIGN CAPACITY|FULL CHARGE CAPACITY' -and
+            $text -match 'MANUFACTURER|CHEMISTRY|CYCLE COUNT|SERIAL NUMBER|DESIGN CAPACITY.*FULL CHARGE CAPACITY'){
+            return [pscustomobject]@{Element=$node;Kind='InstalledBatteryTable'}
+        }
+    }
+    throw 'Installed batteries section has no recognizable battery table or explicit no-battery message'
 }
 function Invoke-NativeBatteryCapture15($Record,$Reports,$StageRelative) {
     Initialize-CaptureRuntime
@@ -45,23 +65,67 @@ function Invoke-NativeBatteryCapture15($Record,$Reports,$StageRelative) {
         while ($browser.ReadyState -ne 'Complete' -or !$browser.Document -or !$browser.Document.Body) {if ($watch.Elapsed.TotalSeconds -gt 20) {throw 'Native battery HTML browser readiness timed out'};[Windows.Forms.Application]::DoEvents();Start-Sleep -Milliseconds 60}
         $heading=@($browser.Document.GetElementsByTagName('h2') | Where-Object {$_.InnerText -match '^Installed batteries\s*$'}) | Select-Object -First 1
         if (!$heading) {throw 'Actual native Installed batteries section not found'}
-        $table=$heading.NextSibling
-        while ($table -and $table.TagName -ne 'TABLE') {$table=$table.NextSibling}
-        if (!$table) {throw 'Actual native battery table not found'}
-        $text=$table.InnerText
-        if ($text -notmatch 'MANUFACTURER' -or $text -notmatch 'DESIGN CAPACITY' -or $text -notmatch 'FULL CHARGE CAPACITY') {throw 'Native battery table does not expose required capacity/manufacturer rows'}
+        $section=Find-InstalledBatterySection43 $heading
+        $table=$section.Element
+        if($browser.Url.AbsoluteUri -ne $allowed -or !$table.OffsetRectangle.Height){throw 'Native battery section is not visible in the expected report'}
         $top=Get-NativeElementOffset15 $heading;$rect=Get-NativeElementOffset15 $table
         $height=($rect.Y+$rect.Height)-$top.Y;$width=$rect.X+$rect.Width
-        $coordinates=@(Get-BatteryTiles15 $width $height $browser.ClientSize.Width $browser.ClientSize.Height $top.Y)
+        # Size the genuine native viewer before capture. Keep extra space for DPI and browser scrollbars.
+        $scale=[math]::Max(1.0,$form.DeviceDpi/96.0)
+        $wantedHeight=[int](($height+58)*$scale)
+        $emptySection=$section.Kind -eq 'NoInstalledBatteries'
+        if($emptySection){
+            # The notice lives in a full-width DIV. Its layout box can include
+            # scrollbar space even though all text fits on the first page.
+            $wantedHeight=[int][math]::Ceiling(($height+24)*$scale)
+        }
+        $wantedHeight=[math]::Max($(if($emptySection){150}else{320}),$wantedHeight)
+        # Alpha 4.8 (A3): the viewer opened up to 1500 px wide even when the native table is narrower, which left a
+        # wide blank band beside the genuine content. Narrow the window to the measured table width plus margin and a
+        # scrollbar. It only ever narrows, never below 640 px, and the section is measured again afterwards, so no
+        # report content is cut or altered.
+        # Alpha 4.9: on the 4.8 workplace runs the narrowed window was 31 CSS px too small for the reflowed table, which
+        # added a horizontal scrollbar and a second, horizontally scrolled image (08-Battery). The narrowing is now kept
+        # only when the re-measured table and the document both fit the viewport; otherwise the original width returns.
+        if(!$emptySection){
+            $originalWidth=$form.Width
+            $wantedWidth=[int][math]::Ceiling(($width+32)*$scale)+[Windows.Forms.SystemInformation]::VerticalScrollBarWidth
+            $wantedWidth=[math]::Max(640,$wantedWidth)
+            if($wantedWidth -lt $browser.ClientSize.Width){
+                $form.Width-=$browser.ClientSize.Width-$wantedWidth
+                $form.Refresh();[Windows.Forms.Application]::DoEvents()
+                $top=Get-NativeElementOffset15 $heading;$rect=Get-NativeElementOffset15 $table
+                $fits=Test-BatteryViewportFit15 ($rect.X+$rect.Width) ([int]$browser.Document.Body.ScrollRectangle.Width) ([int]$browser.Document.Window.Size.Width-[Windows.Forms.SystemInformation]::VerticalScrollBarWidth)
+                if(!$fits){
+                    $form.Width=$originalWidth
+                    $form.Refresh();[Windows.Forms.Application]::DoEvents()
+                    $top=Get-NativeElementOffset15 $heading;$rect=Get-NativeElementOffset15 $table
+                }
+                $height=($rect.Y+$rect.Height)-$top.Y;$width=$rect.X+$rect.Width
+                $wantedHeight=[math]::Max(320,[int](($height+58)*$scale))
+            }
+        }
+        if($wantedHeight -lt $browser.ClientSize.Height){
+            $form.Height-=$browser.ClientSize.Height-$wantedHeight
+            $form.Refresh();[Windows.Forms.Application]::DoEvents()
+            $top=Get-NativeElementOffset15 $heading;$rect=Get-NativeElementOffset15 $table
+            $height=($rect.Y+$rect.Height)-$top.Y;$width=$rect.X+$rect.Width
+        }
+        # DOM offsets and ScrollTo use CSS pixels, unlike physical WinForms sizes.
+        $viewport=$browser.Document.Window.Size
+        if($emptySection){$width=[math]::Min($width,$viewport.Width)}
+        $coordinates=@(Get-BatteryTiles15 $width $height $viewport.Width $viewport.Height $top.Y)
         if ($coordinates.Count -gt 64) {throw 'Battery report section exceeds automatic viewport budget; native original preserved for assisted capture'}
         foreach ($point in $coordinates) {
             $browser.Document.Window.ScrollTo($point.X,$point.Y);$form.Refresh();[Windows.Forms.Application]::DoEvents();Start-Sleep -Milliseconds 100
             $image=[InspectionCapture]::Window($form.Handle);$memory=New-Object IO.MemoryStream
             try {$image.Save($memory,[Drawing.Imaging.ImageFormat]::Png);$png=[Convert]::ToBase64String($memory.ToArray())} finally {$image.Dispose();$memory.Dispose()}
             $p=[pscustomobject]@{ProcessId=$PID;ProcessCreated=[InspectionCapture]::ProcessCreation($PID);Handle=$form.Handle.ToInt64();Source='Verified native report window';CaptureMethod='PrintWindow: actual native battery HTML';PageVerified=$true;NativeContentVerified=$true;NativeReportFile=$relative;NativeReportSHA256=$expected.SHA256;RegionReviewRequired=$false;RegionFallbackConsent=$false;RegionContentReviewed=$false;CapturedAt=(Get-Date).ToUniversalTime().ToString('o');Category='Battery';Page=($pages.Count+1);PageCount=$coordinates.Count;Viewport=$point;CoveredDeviceIds=@($Record.BatteryEvidenceDevices.DeviceId);PrivacyHints=@('Native battery table may contain serial identifiers');Privilege=$Record.ApplicationPrivilege}
+            $p|Add-Member -NotePropertyName BatterySection -NotePropertyValue $section.Kind
             $pages+=@([pscustomobject]@{Png=$png;Provenance=$p;Category='Battery';Mode='Automatic'})
         }
-        [pscustomobject]@{Status='REVIEW REQUIRED';PendingBatch=$pages;Reason=$null}
+        if($browser.Url.AbsoluteUri -ne $allowed -or (Find-InstalledBatterySection43 $heading).Kind -ne $section.Kind){throw 'Native battery page changed during capture'}
+        [pscustomobject]@{Status='REVIEW REQUIRED';PendingBatch=$pages;Reason=$null;Section=$section.Kind}
     } finally {$form.Close();$form.Dispose()}
 }
 function Get-RetentionCaption15($Plan) {

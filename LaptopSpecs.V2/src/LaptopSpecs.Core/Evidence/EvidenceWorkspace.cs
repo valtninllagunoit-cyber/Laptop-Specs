@@ -37,11 +37,19 @@ public sealed class EvidenceWorkspace
         if (!authorized) throw new InvalidOperationException("Explicit private staging authorization is required");
         if (!Regex.IsMatch(inspectionId, "^[a-f0-9]{12}$")) throw new InvalidDataException("Invalid staging inspection identity");
         if (File.Exists(Path.Combine(folder, "Evidence Workspace.json"))) throw new IOException("Workspace already exists; use validated recovery");
+        var clock=System.Diagnostics.Stopwatch.StartNew();
         Directory.CreateDirectory(folder); SafePaths.Child(folder, "Evidence Workspace.json");
+        var directory=clock.Elapsed.TotalSeconds;
         var workspace = new EvidenceWorkspace(folder, new(1, inspectionId, started, MachineIdentity,
-            VolumeAnchor.Read(Path.GetPathRoot(Path.GetFullPath(folder))!), "Incomplete", "Unknown laptop", [], [], [], [], []),beforeWrite);
-        await workspace.CommitAsync(token); return workspace;
+            VolumeAnchor.Read(Path.GetPathRoot(Path.GetFullPath(folder))!), "Incomplete", "Unknown computer", [], [], [], [], []),beforeWrite);
+        var identity=clock.Elapsed.TotalSeconds-directory;
+        await workspace.CommitAsync(token);
+        // Alpha 5.3: attributes the 8-16 s manifest creation seen on the NUC's FAT32 USB without another write.
+        workspace.CreationDetail=$"folder {directory:0.000}s; volume identity {identity:0.000}s; {workspace.lastWrite}";
+        return workspace;
     }
+    public string CreationDetail {get;private set;}="";
+    private string lastWrite="";
 
     private void VerifyIdentity()
     {
@@ -56,10 +64,13 @@ public sealed class EvidenceWorkspace
         beforeWrite?.Invoke(relative,bytes.LongLength);
         var path = SafePaths.Child(folder, relative);
         var pending = path + ".pending-" + Guid.NewGuid().ToString("N");
+        var clock=System.Diagnostics.Stopwatch.StartNew();double written,flushed;
         await using (var stream = new FileStream(pending, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, FileOptions.Asynchronous))
-        { await stream.WriteAsync(bytes, token); await stream.FlushAsync(token); stream.Flush(true); }
+        { await stream.WriteAsync(bytes, token); await stream.FlushAsync(token); written=clock.Elapsed.TotalSeconds; stream.Flush(true); flushed=clock.Elapsed.TotalSeconds; }
         token.ThrowIfCancellationRequested(); VerifyIdentity();
+        var verified=clock.Elapsed.TotalSeconds;
         File.Move(pending, path, overwrite: relative == "Evidence Workspace.json");
+        lastWrite=$"create and write {written:0.000}s; durable flush {flushed-written:0.000}s; close and identity {verified-flushed:0.000}s; rename {clock.Elapsed.TotalSeconds-verified:0.000}s";
     }
 
     private Task CommitAsync(CancellationToken token) => AtomicAsync("Evidence Workspace.json", JsonSerializer.SerializeToUtf8Bytes(manifest, Json), token);

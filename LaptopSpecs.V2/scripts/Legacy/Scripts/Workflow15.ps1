@@ -227,7 +227,7 @@ function Find-PerformanceMapping16 {
     if (!$windows.Count) {$target=Get-Phase12Targets | Where-Object {$_.Category -eq 'GPU'};$null=Open-ScreenshotUtility $target $null $null;$window=Wait-VerifiedUtility GPU 10} elseif ($windows.Count -eq 1) {$window=$windows[0]} else {throw 'Ambiguous Task Manager windows'}
     if ([InspectionCapture]::Integrity($window.ProcessId) -gt [InspectionCapture]::Integrity($PID)) {throw 'Higher-integrity Task Manager navigation is unavailable; technician-assisted mapping required'}
     $window=Restore-VerifiedUtility GPU $window
-    Select-SemanticNavigation13 ([Windows.Automation.AutomationElement]::FromHandle([IntPtr]$window.Handle)) '^Performance$' ([IntPtr]$window.Handle)
+    Select-TaskManagerPerformance50 ([Windows.Automation.AutomationElement]::FromHandle([IntPtr]$window.Handle)) ([IntPtr]$window.Handle)
     $entries=@(Get-PerformanceEntries15 ([IntPtr]$window.Handle))
     [pscustomobject]@{Window=$window;Entries=$entries}
 }

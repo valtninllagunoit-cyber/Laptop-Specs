@@ -20,14 +20,75 @@ function Wait-OwnedUtility($Category,$Context,[int]$Seconds=10) {
     } while ((Get-Date) -lt $deadline)
     throw 'Owned utility window not ready within bounded discovery time'
 }
+function Get-ActivationState45([string[]]$Names) {
+    $seen=@(foreach($name in $Names){
+        $label=$name.Trim() -replace '^Activation (?:state|status)[,:\s]+',''
+        if($label -match '^(?:Not active|Not activated|Windows is not activated|Windows isn.t activated)[.!]?$'){'Not active'}
+        elseif($label -match '^(?:Active|Activated|Windows is activated(?: with .+)?)[.!]?$'){'Active'}
+    })
+    $states=@($seen|Sort-Object -Unique)
+    if($states.Count -eq 1){return $states[0]}
+    if($states.Count -gt 1){return 'Conflicting'}
+    'Unknown'
+}
+function Test-ActivationPrivateText45([string]$Text) {
+    return [bool](Get-ActivationPrivateTextKind52 $Text)
+}
+# Alpha 5.2 (pure): which kind of private licensing text this is, or $null. Alpha 4.5-5.1 rejected any text that merely
+# mentioned "product key"; on the Windows 10 NUC (5a0000000003) an unactivated Activation page was refused although it
+# shows no key (Windows 10 explains "no product key was found" and offers "Change product key"). Keys, key-shaped text,
+# Product IDs and a bare "Product key"/"Product ID" label (which sits beside its value) remain private.
+function Get-ActivationPrivateTextKind52([string]$Text) {
+    $t=($Text -replace '\s+',' ').Trim()
+    if($t -match '(?i)(?:[A-Z0-9]{5}[-\s]){4}[A-Z0-9]{5}|\b[A-Z0-9]{25}\b'){return 'key-shaped text'}
+    if($t -match '\b\d{5}-\d{5}-\d{5}-[A-Z0-9]{5}\b'){return 'Product ID value'}
+    if($t -match '(?i)^(?:product key|product id|installation id|partial product key)\s*:?\s*$'){return 'key or ID label'}
+    # The 4.5 rule stays: product key controls (link or button) are kept out of the crop. Only explanatory sentences such
+    # as the Windows 10 "no product key was found on your device" are no longer treated as private.
+    if($t -match '(?i)^(?:change|update|enter|add|view) (?:the )?product key\b.{0,20}$'){return 'product key control'}
+    if($t -match '(?i)\b(?:product key|product id)\s*:\s*\S'){return 'key or ID label with value'}
+    $null
+}
+# Alpha 5.0 (pure): Windows 10 Settings shows "Activation" twice, as the left navigation item and as the page
+# heading, so "exactly one Text named Activation" failed on the Intel NUC (19045). Windows 11 places Activation
+# under System and has no such navigation entry. Navigation labels are excluded first; if several page headings
+# remain, only a clearly larger title (at least 1.25 times every other) is accepted. Otherwise nothing is guessed.
+function Select-SettingsHeading50([object[]]$Candidates) {
+    # One label is the proven Windows 11 case (its heading can sit inside a breadcrumb item): accept it unchanged.
+    $all=@($Candidates|Where-Object {$_})
+    if($all.Count -eq 1){return $all[0]}
+    $content=@($all|Where-Object {!$_.InNavigation})
+    if($content.Count -eq 1){return $content[0]}
+    if($content.Count -gt 1){
+        $sorted=@($content|Sort-Object Height -Descending)
+        if($sorted[0].Height -ge 1.25*$sorted[1].Height){return $sorted[0]}
+    }
+    throw ('Privacy crop: unique Settings content heading not verified ('+@($Candidates).Count+' labels, '+@(@($Candidates)|Where-Object {$_.InNavigation}).Count+' in navigation; Windows build '+[Environment]::OSVersion.Version.Build+')')
+}
+function Test-SettingsNavigationAncestor50($Element) {
+    $walker=[Windows.Automation.TreeWalker]::ControlViewWalker
+    $node=$walker.GetParent($Element)
+    for($depth=0;$node -and $depth -lt 6;$depth++){
+        $type=$node.Current.ControlType
+        if($type -in @([Windows.Automation.ControlType]::ListItem,[Windows.Automation.ControlType]::TreeItem,[Windows.Automation.ControlType]::Hyperlink,[Windows.Automation.ControlType]::MenuItem,[Windows.Automation.ControlType]::Button,[Windows.Automation.ControlType]::TabItem)){return $true}
+        $node=$walker.GetParent($node)
+    }
+    $false
+}
 function Get-SettingsEvidenceRectangle([IntPtr]$Handle,$Category) {
     $root=[Windows.Automation.AutomationElement]::FromHandle($Handle)
     $nodes=$root.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition)
-    $headers=@($nodes | Where-Object {!$_.Current.IsOffscreen -and $_.Current.ControlType -eq [Windows.Automation.ControlType]::Text -and $_.Current.Name -ceq $Category -and $_.Current.BoundingRectangle.Height -ge 20})
-    if ($headers.Count -ne 1) {throw 'Privacy crop: unique Settings content heading not verified'}
-    $pattern=if ($Category -eq 'Activation') {'^(Activation state(?:\s.*)?|Active|Not active|Windows (10|11).+|Windows is (?:not )?activated)$'} else {'^(Display resolution(?:\s.*)?|\d{3,5}\s*[x×]\s*\d{3,5}(?:.*)?)$'}
+    $labels=@($nodes | Where-Object {!$_.Current.IsOffscreen -and $_.Current.ControlType -eq [Windows.Automation.ControlType]::Text -and $_.Current.Name -ceq $Category -and $_.Current.BoundingRectangle.Height -ge 20} |
+        ForEach-Object {[pscustomobject]@{Element=$_;Height=$_.Current.BoundingRectangle.Height;InNavigation=(Test-SettingsNavigationAncestor50 $_)}})
+    $headers=@((Select-SettingsHeading50 $labels).Element)
+    $pattern=if ($Category -eq 'Activation') {'^(Activation (?:state|status)(?:[,\s:].*)?|Active|Activated|Not active|Not activated|Windows (10|11).+|Windows (?:is (?:not )?|isn.t )activated(?: with .+)?[.!]?)$'} else {'^(Display resolution(?:\s.*)?|\d{3,5}\s*[x×]\s*\d{3,5}(?:.*)?)$'}
     $details=@($nodes | Where-Object {!$_.Current.IsOffscreen -and $_.Current.Name -match $pattern -and $_.Current.ControlType -in @([Windows.Automation.ControlType]::Text,[Windows.Automation.ControlType]::Button,[Windows.Automation.ControlType]::ComboBox)})
-    if ($details.Count -lt 2) {throw 'Privacy crop: expected Settings status/resolution details unavailable'}
+    if ($details.Count -lt 2 -and !($Category -eq 'Activation' -and $details.Count -eq 1 -and $details[0].Current.Name -match '^Activation (state|status)' -and (Get-ActivationState45 @($details[0].Current.Name)) -in 'Active','Not active')) {throw 'Privacy crop: expected Settings status/resolution details unavailable'}
+    $activation='Unknown'
+    if($Category -eq 'Activation'){
+        $activation=Get-ActivationState45 @($details | ForEach-Object {$_.Current.Name})
+        if($activation -eq 'Conflicting'){throw 'Activation status changed or conflicts. Wait for Settings to settle.'}
+    }
     $rects=@($headers+$details | ForEach-Object {$_.Current.BoundingRectangle} | Where-Object {$_.Width -gt 0 -and $_.Height -gt 0})
     $left=($rects | ForEach-Object {$_.Left} | Measure-Object -Minimum).Minimum
     $top=($rects | ForEach-Object {$_.Top} | Measure-Object -Minimum).Minimum
@@ -41,12 +102,40 @@ function Get-SettingsEvidenceRectangle([IntPtr]$Handle,$Category) {
     $left=[math]::Max($frame.Left,[math]::Floor($left)-8);$top=[math]::Max($frame.Top,[math]::Floor($top)-8)
     $right=[math]::Min($frame.Right,[math]::Ceiling($right)+8);$bottom=[math]::Min($frame.Bottom,[math]::Ceiling($bottom)+8)
     foreach ($node in $nodes) {
+        if($Category -eq 'Activation' -and !$node.Current.IsOffscreen -and (Test-ActivationPrivateText45 $node.Current.Name)){
+            $area=$node.Current.BoundingRectangle
+            if($area.IsEmpty -or ($area.Left -lt $right -and $area.Right -gt $left -and $area.Top -lt $bottom -and $area.Bottom -gt $top)){throw ('Private licensing control overlaps evidence ('+(Get-ActivationPrivateTextKind52 $node.Current.Name)+$(if($area.IsEmpty){', no bounds'}else{''})+'). Collapse product details and retry.')}
+        }
         if ($node.Current.IsOffscreen -or $node.Current.Name -notmatch '[\w.+-]+@[\w.-]+\.[a-zA-Z]{2,}|^Microsoft account$|^Local account$|^Accounts$') {continue}
         $personal=$node.Current.BoundingRectangle
         if ($personal.Left -lt $right -and $personal.Right -gt $left -and $personal.Top -lt $bottom -and $personal.Bottom -gt $top) {throw 'Privacy crop intersects account information; image not retained'}
     }
     if ($left -lt $frame.Left -or $top -lt $frame.Top -or $right -gt $frame.Right -or $bottom -gt $frame.Bottom -or $right-$left -lt 100 -or $bottom-$top -lt 100) {throw 'Privacy crop outside verified Settings content bounds'}
-    [pscustomobject]@{Left=[int]$left;Top=[int]$top;Right=[int]$right;Bottom=[int]$bottom;Basis='Verified Settings heading and whitelisted status/resolution controls; account sidebar excluded'}
+    # Alpha 5.1: the status rows themselves (screen coordinates) so capture can prove they were painted.
+    $status=@($details | ForEach-Object {$_.Current.BoundingRectangle} | Where-Object {$_.Width -gt 0 -and $_.Height -gt 0} | ForEach-Object {[pscustomobject]@{Left=[int][math]::Floor($_.Left);Top=[int][math]::Floor($_.Top);Right=[int][math]::Ceiling($_.Right);Bottom=[int][math]::Ceiling($_.Bottom)}})
+    $method=if($Category -eq 'Activation'){Get-SettingsLicenseMethod51 @($details | ForEach-Object {$_.Current.Name})}else{'Not applicable'}
+    [pscustomobject]@{Left=[int]$left;Top=[int]$top;Right=[int]$right;Bottom=[int]$bottom;ActivationState=$activation;LicenseMethod=$method;StatusRegions=$status;Basis='Verified Settings heading and whitelisted status/resolution controls; account sidebar excluded'}
+}
+# Alpha 5.1 (pure): how Settings says Windows was activated, from whitelisted status text only. Account names are
+# never part of the result; "linked to your Microsoft account" is reduced to "Digital license".
+function Get-SettingsLicenseMethod51([string[]]$Names) {
+    $text=@($Names) -join ' | '
+    if($text -match '(?i)activated with a digital license'){return 'Digital license'}
+    if($text -match '(?i)activated using your organi[sz]ation.s activation service'){return 'Organization activation service'}
+    if($text -match '(?i)activated with a product key|activated by a product key'){return 'Product key'}
+    'Not shown'
+}
+# Alpha 5.1 (pure): decides whether the captured pixels show the status rows UI Automation reported.
+# Intel NUC 19045: UIA reported "Not active" while PrintWindow returned a blank page body (2.8 KB PNG).
+# Every status row must carry visible ink; one blank row means the page was captured before it was painted.
+function Test-RenderedStatus51([double[]]$InkFractions,[double]$Minimum=0.004) {
+    $values=@($InkFractions)
+    [pscustomobject]@{Rendered=($values.Count -gt 0 -and @($values|Where-Object {$_ -lt $Minimum}).Count -eq 0);Regions=$values.Count;MinimumInk=$(if($values.Count){[math]::Round(($values|Measure-Object -Minimum).Minimum,4)}else{0})}
+}
+function Measure-RenderedStatus51($Image,[IntPtr]$Handle,$Crop,$Method) {
+    $base=if ($Method -like '*CopyFromScreen*') {[InspectionCapture]::VisibleFrame($Handle)} else {[InspectionCapture]::PhysicalBounds($Handle)}
+    $ink=@(foreach($r in @($Crop.StatusRegions)){[InspectionCapture]::InkFraction($Image,$r.Left-$base.Left,$r.Top-$base.Top,$r.Right-$r.Left,$r.Bottom-$r.Top)})
+    Test-RenderedStatus51 $ink
 }
 function Crop-UtilityImage($Image,[IntPtr]$Handle,$Rectangle,$Method) {
     $base=if ($Method -like '*CopyFromScreen*') {[InspectionCapture]::VisibleFrame($Handle)} else {[InspectionCapture]::PhysicalBounds($Handle)}

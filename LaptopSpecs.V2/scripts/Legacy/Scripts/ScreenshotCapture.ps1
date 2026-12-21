@@ -70,14 +70,34 @@ function Get-UtilityWindows($Category,$BatteryHandle=[IntPtr]::Zero,$Diagnostics
     }
     if($Category -in @('CPU','Memory','Storage','GPU')){Get-TaskManagerMainWindows16 $verified $Diagnostics}else{$verified}
 }
+function Get-ReadinessNodes44($Root) {
+    # A single snapshot per proof boundary. Patterns, selection and navigation remain live.
+    $tree=[Windows.Automation.TreeScope]::Descendants
+    $all=[Windows.Automation.Condition]::TrueCondition
+    try {
+        $cache=[Windows.Automation.CacheRequest]::new()
+        $cache.TreeScope=[Windows.Automation.TreeScope]::Element
+        $cache.AutomationElementMode=[Windows.Automation.AutomationElementMode]::Full
+        $cache.Add([Windows.Automation.AutomationElement]::NameProperty)
+        $cache.Add([Windows.Automation.AutomationElement]::IsOffscreenProperty)
+        $cache.Add([Windows.Automation.AutomationElement]::ClassNameProperty)
+        $cache.Add([Windows.Automation.AutomationElement]::ControlTypeProperty)
+        $scope=$cache.Activate()
+        try {$nodes=$Root.FindAll($tree,$all)} finally {$scope.Dispose()}
+        return [pscustomobject]@{Nodes=$nodes;Cached=$true}
+    } catch {
+        return [pscustomobject]@{Nodes=$Root.FindAll($tree,$all);Cached=$false}
+    }
+}
 function Get-AutomaticReadiness([IntPtr]$Handle) {
     $root=[Windows.Automation.AutomationElement]::FromHandle($Handle)
     $performanceWindow=([InspectionCapture]::Class($Handle) -eq 'TaskManagerWindow')
-    $nodes=$root.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition)
+    $sample=Get-ReadinessNodes44 $root
+    $nodes=$sample.Nodes
     $names=New-Object 'System.Collections.Generic.List[string]'
     $summary=$false;$data=$false;$tree=$false;$items=0;$selected=@();$content=@();$bounds=$root.Current.BoundingRectangle;$facts=@();$navRoots=@();$navigationIds=@{}
     foreach ($node in $nodes) {
-        $current=$node.Current
+        if($sample.Cached){$current=$node.Cached}else{$current=$node.Current}
         if ($current.IsOffscreen) {continue}
         if ($names.Count -lt 500) {$names.Add($current.Name)}
         if($performanceWindow){
@@ -171,7 +191,17 @@ function Select-UtilityEvidencePage([IntPtr]$Handle,$Category,$Context) {
     } elseif ($Category -eq 'Display') {
         Ensure-DisplayEvidenceVisible $Handle
     } elseif ($Category -in @('CPU','Memory','Storage','GPU')) {
-        Select-SemanticNavigation13 $root '^Performance$' $Handle
+        # Alpha 5.2: Task Manager often opens on its last page (CPU by default). If the requested page is already shown
+        # and passes the same page proof used to accept the image, capture it without depending on a selection event.
+        $script:TaskManagerPageAlreadyShown52=$false
+        # Alpha 5.4: HP 15 (5a0000000001) spent 33 s in CPU navigation with no record of which step took it or whether the
+        # compact view was expanded. The sub-step timings and steps are reported as one worker stage after navigation.
+        $navClock=[Diagnostics.Stopwatch]::StartNew();$script:TaskManagerNavigationSteps51=$null;$script:TaskManagerNavigation54=$null
+        if ($Category -ne 'GPU' -and (Test-TaskManagerPageAlreadyShown52 $Handle $Category $Context)) {$script:TaskManagerPageAlreadyShown52=$true;$script:TaskManagerNavigation54=('requested page already shown; proof {0:N2}s' -f $navClock.Elapsed.TotalSeconds);return}
+        $proofSeconds=$navClock.Elapsed.TotalSeconds
+        Select-TaskManagerPerformance50 $root $Handle
+        $performanceSeconds=$navClock.Elapsed.TotalSeconds-$proofSeconds
+        $steps=if($script:TaskManagerNavigationSteps51){@($script:TaskManagerNavigationSteps51) -join '>'}else{'Select'}
         $pattern=switch ($Category) {'CPU' {'^CPU(?:\s|$)'} 'Memory' {'^Memory(?:\s|$)'} 'Storage' {
             if ($null -eq $Context.WindowsDiskNumber) {throw 'NOT SUPPORTED: Windows disk mapping unavailable'}
             '^Disk '+[regex]::Escape([string]$Context.WindowsDiskNumber)+'(?:\s|\(|$)'
@@ -179,8 +209,11 @@ function Select-UtilityEvidencePage([IntPtr]$Handle,$Category,$Context) {
         $deadline=(Get-Date).AddSeconds(3);$last=''
         do {
             try {
+                # Alpha 5.1: re-read from the handle each attempt; the Performance sidebar is built after page selection.
+                $root=[Windows.Automation.AutomationElement]::FromHandle($Handle)
                 if($Category -eq 'GPU'){Select-PerformanceGpu164 $root $Context.GPUIndex}
                 else {Select-SemanticNavigation13 $root $pattern $Handle}
+                $script:TaskManagerNavigation54=('page proof {0:N2}s; Performance tab {1:N2}s (steps {2}); {3} item {4:N2}s' -f $proofSeconds,$performanceSeconds,$steps,$Category,($navClock.Elapsed.TotalSeconds-$proofSeconds-$performanceSeconds))
                 return
             } catch {$last=$_.Exception.Message}
             Start-Sleep -Milliseconds 150
@@ -215,21 +248,22 @@ function Test-Phase12Readiness($Category,$Snapshot,$Context) {
             $build = [string]$Context.WindowsBuild
             return ($text -match 'Windows' -and $build -match '^\d+$' -and $text -match ('(?<!\d)'+[regex]::Escape($build)+'(?!\d)'))
         }
-        'Activation' {return ($text -match 'Activation' -and $text -match 'Activation state|Windows is activated|not activated')}
+        'Activation' {return ($text -match 'Activation' -and $text -match 'Activation (?:state|status)|Windows is activated|Windows isn.t activated|not activated|not active')}
         'Display' {return ($text -match 'Display' -and $text -match 'Display resolution|Advanced display')}
         default {return $false}
     }
 }
 function Start-WindowScreenshotJob([IntPtr]$Handle,$Category,$Mode,$ExpectedProcess,[int]$ReadinessSeconds=10,$BatteryHandle=[IntPtr]::Zero,$Context=$null) {
-    Start-Job -ArgumentList @($PSScriptRoot,$Handle.ToInt64(),$Category,$Mode,$ExpectedProcess,$ReadinessSeconds,$BatteryHandle.ToInt64(),$Context) -ScriptBlock {
+    $args41=@($PSScriptRoot,$Handle.ToInt64(),$Category,$Mode,$ExpectedProcess,$ReadinessSeconds,$BatteryHandle.ToInt64(),$Context)
+    $capture={
         param($Scripts,$Hwnd,$Category,$Mode,$ExpectedProcess,$ReadinessSeconds,$BatteryHwnd,$Context)
         $ErrorActionPreference='Stop'
         $captureStage='Runtime initialization'
-        Write-Information $captureStage -Tags 'LaptopSpecsCaptureStage'
+        if($Context.Supervised41){Write-WorkerStage $captureStage}else{Write-Information $captureStage -Tags 'LaptopSpecsCaptureStage'}
         try {
-        . (Join-Path $Scripts 'Core.ps1');. (Join-Path $Scripts 'ScreenshotCapture.ps1');. (Join-Path $Scripts 'ProductionCapture.ps1');Initialize-CaptureRuntime
+        if(!$Context.Supervised41){. (Join-Path $Scripts 'Core.ps1');. (Join-Path $Scripts 'ScreenshotCapture.ps1');. (Join-Path $Scripts 'ProductionCapture.ps1');Initialize-CaptureRuntime}
         $captureStage='Discovery'
-        Write-Information $captureStage -Tags 'LaptopSpecsCaptureStage'
+        if($Context.Supervised41){Write-WorkerStage $captureStage}else{Write-Information $captureStage -Tags 'LaptopSpecsCaptureStage'}
         if ($Context -and $Context.LaunchProcessId -and $Category -eq 'DeviceManager') {$script:DeviceManagerLaunch13=@{ProcessId=$Context.LaunchProcessId;Created=$Context.LaunchCreated}}
         if ($Hwnd -eq 0 -and $Context -and $Context.ExpectedProcessId) {$candidate=Wait-OwnedUtility $Category $Context 10;$Hwnd=$candidate.Handle}
         elseif ($Hwnd -eq 0 -and $Context) {$candidate=Wait-VerifiedUtility $Category 10;$Hwnd=$candidate.Handle}
@@ -241,12 +275,22 @@ function Start-WindowScreenshotJob([IntPtr]$Handle,$Category,$Mode,$ExpectedProc
         if ($Context -and $Context.ExpectedProcessId -and ($description.ProcessId -ne $Context.ExpectedProcessId -or [InspectionCapture]::ProcessCreation($description.ProcessId) -ne $Context.ExpectedCreated)) {throw 'Launched process/window identity mismatch'}
         $captureStage='Restore'
         $description=Restore-VerifiedUtility $Category $description
-        if ($Context -and $Context.MaximizeWindow) {[InspectionCapture]::Maximize([IntPtr]$Hwnd);Start-Sleep -Milliseconds 200;$description=Restore-VerifiedUtility $Category $description}
+        if ($Context -and $Context.MaximizeWindow) {
+            if(![InspectionCapture]::IsZoomed([IntPtr]$Hwnd)){
+                [InspectionCapture]::Maximize([IntPtr]$Hwnd)
+                Start-Sleep -Milliseconds 200
+            }
+            $description=Restore-VerifiedUtility $Category $description
+        }
+        if($Category -eq 'SystemInformation' -and $Context.Owned41){[InspectionCapture]::FitValueColumn([IntPtr]$Hwnd)}
         $captureStage='Navigation'
-        Write-Information $captureStage -Tags 'LaptopSpecsCaptureStage'
-        if ($Context -and $Mode -eq 'Automatic') {Select-UtilityEvidencePage ([IntPtr]$Hwnd) $Category $Context}
+        if($Context.Supervised41){Write-WorkerStage $captureStage}else{Write-Information $captureStage -Tags 'LaptopSpecsCaptureStage'}
+        if ($Context -and $Mode -eq 'Automatic') {
+            Select-UtilityEvidencePage ([IntPtr]$Hwnd) $Category $Context
+            if($Context.Supervised41 -and $Category -in @('CPU','Memory','Storage','GPU') -and $script:TaskManagerNavigation54){Write-WorkerStage ('Task Manager navigation: '+$script:TaskManagerNavigation54) 'Completed'}
+        }
         $captureStage='Page verification'
-        Write-Information $captureStage -Tags 'LaptopSpecsCaptureStage'
+        if($Context.Supervised41){Write-WorkerStage $captureStage}else{Write-Information $captureStage -Tags 'LaptopSpecsCaptureStage'}
         if($Category -eq 'GPU' -and $Context.SchemaVersion -ge 6){Update-GpuBindingFromVisiblePage17 ([IntPtr]$Hwnd) $Context}
         if($Category -eq 'GPU'){$Context.TechnicianGpuIndexConfirmed=($Mode -eq 'Manual' -and $Context.TechnicianPageConfirmed -and $Context.GpuEvidencePolicyVersion -ge 17)}
         if($Mode -eq 'Manual' -and $Context.SchemaVersion -ge 6 -and $Category -in @('CPU','Memory','Storage','GPU')){
@@ -264,6 +308,12 @@ function Start-WindowScreenshotJob([IntPtr]$Handle,$Category,$Mode,$ExpectedProc
                     $snapshot=Get-AutomaticReadiness ([IntPtr]$Hwnd)
                     $ready=if ($Context) {Test-Phase12Readiness $Category $snapshot $Context} else {Test-AutomaticScreenshotContent $Category $snapshot.Text $snapshot}
                     $last='visibleElements={0}; summarySelected={1}; dataControl={2}; deviceTree={3}; treeItems={4}' -f $snapshot.VisibleElements,$snapshot.SummarySelected,$snapshot.HasDataControl,$snapshot.HasDeviceTree,$snapshot.TreeItems
+                    # Alpha 5.4: System Summary values must be readable, not one letter wide (HP 15, 5a0000000001).
+                    if($ready -and $Category -eq 'SystemInformation' -and $Context.Owned41){
+                        $valueWidth=[InspectionCapture]::ValueColumnWidth([IntPtr]$Hwnd)
+                        $last+='; valueColumnWidth='+$valueWidth
+                        if($valueWidth -ge 0 -and $valueWidth -lt 100){$ready=$false;$last+=' (values not yet readable)'}
+                    }
                     if($Context.SchemaVersion -ge 6 -and $Category -in @('CPU','Memory','Storage','GPU')){$proof=Get-TaskManagerPageProof16 $Category $snapshot $Context;$last=$proof.Reason}
                     if($Context.SchemaVersion -ge 6 -and $Category -in @('CPU','Memory','Storage','GPU')){if($ready){$stable++}else{$stable=0};if($stable -lt 2){$ready=$false};$last+='; consecutive ready samples='+$stable+'/2'}
                 } catch {$last=$_.Exception.Message;$ready=$false;$stable=0}
@@ -275,8 +325,9 @@ function Start-WindowScreenshotJob([IntPtr]$Handle,$Category,$Mode,$ExpectedProc
         $fresh=Get-CaptureWindowDescription ([IntPtr]$Hwnd)
         if ($fresh.ProcessId -ne $description.ProcessId -or !(Test-UtilityWindowIdentity $Category $fresh) -or ($description.SettingsProcessId -and $fresh.SettingsProcessId -ne $description.SettingsProcessId) -or !$fresh.Visible) {throw 'Selected utility window changed before capture'}
         if($Context.SchemaVersion -ge 6 -and $Category -in @('CPU','Memory','Storage','GPU') -and !@(Get-TaskManagerMainWindows16 @($fresh)).Count){throw 'Task Manager main-window eligibility changed before capture; close modal dialogs and retry'}
+        if($Category -eq 'Activation'){$beforeCrop=Get-SettingsEvidenceRectangle ([IntPtr]$Hwnd) $Category}
         $captureStage='PrintWindow'
-        Write-Information $captureStage -Tags 'LaptopSpecsCaptureStage'
+        if($Context.Supervised41){Write-WorkerStage $captureStage}else{Write-Information $captureStage -Tags 'LaptopSpecsCaptureStage'}
         try {$image=[InspectionCapture]::Window([IntPtr]$Hwnd)} catch {
             if (!$Context -or !$Context.AllowTargetRegionFallback) {throw}
             $captureStage='Verified target-region fallback'
@@ -285,6 +336,21 @@ function Start-WindowScreenshotJob([IntPtr]$Handle,$Category,$Mode,$ExpectedProc
             $image=[InspectionCapture]::Region([IntPtr]$Hwnd,$true)
         }
         $method=[InspectionCapture]::LastMethod
+        $rendered=$null
+        if($Category -eq 'Activation'){
+            # Alpha 5.1: UI Automation text is not proof of pixels. Recapture (bounded 3 s, 300 ms polls) until every
+            # status row UIA reported shows visible ink; otherwise fail rather than keep a blank Activation image.
+            $captureStage='Rendered activation status verification'
+            $renderClock=[Diagnostics.Stopwatch]::StartNew();$renderAttempts=1
+            $rendered=Measure-RenderedStatus51 $image ([IntPtr]$Hwnd) $beforeCrop $method
+            while(!$rendered.Rendered -and $renderClock.ElapsedMilliseconds -lt 3000){
+                $image.Dispose();Start-Sleep -Milliseconds 300
+                $image=[InspectionCapture]::Window([IntPtr]$Hwnd);$method=[InspectionCapture]::LastMethod;$renderAttempts++
+                $rendered=Measure-RenderedStatus51 $image ([IntPtr]$Hwnd) $beforeCrop $method
+            }
+            $rendered|Add-Member -NotePropertyName Attempts -NotePropertyValue $renderAttempts
+            if(!$rendered.Rendered){$image.Dispose();throw ('Activation status is reported by Settings but was not painted in '+$renderAttempts+' captures (minimum ink '+$rendered.MinimumInk+' across '+$rendered.Regions+' status rows). No image kept; Retry Missing.')}
+        }
         if($Context.SchemaVersion -ge 6 -and $Category -in @('CPU','Memory','Storage','GPU')){
             $captureStage='Post-capture page revalidation'
             try{
@@ -297,14 +363,25 @@ function Start-WindowScreenshotJob([IntPtr]$Handle,$Category,$Mode,$ExpectedProc
         $privacyCrop=$null
         if ($Category -in @('Activation','Display')) {
             $captureStage='Privacy crop'
-            try {$privacyCrop=Get-SettingsEvidenceRectangle ([IntPtr]$Hwnd) $Category;$image=Crop-UtilityImage $image ([IntPtr]$Hwnd) $privacyCrop $method} catch {$image.Dispose();throw}
+            try {
+                $privacyCrop=Get-SettingsEvidenceRectangle ([IntPtr]$Hwnd) $Category
+                if($Category -eq 'Activation'){
+                    $after=Get-CaptureWindowDescription ([IntPtr]$Hwnd)
+                    if(!(Test-UtilityWindowIdentity $Category $after) -or $after.ProcessId -ne $fresh.ProcessId -or $after.SettingsProcessId -ne $fresh.SettingsProcessId){throw 'Activation utility changed during capture'}
+                    foreach($field in 'Left','Top','Right','Bottom','ActivationState'){
+                        if($privacyCrop.$field -ne $beforeCrop.$field){throw 'Activation page changed during capture. Retry after Settings settles.'}
+                    }
+                }
+                $image=Crop-UtilityImage $image ([IntPtr]$Hwnd) $privacyCrop $method} catch {$image.Dispose();throw}
         }
         $captureStage='PNG encoding'
-        Write-Information $captureStage -Tags 'LaptopSpecsCaptureStage'
+        if($Context.Supervised41){Write-WorkerStage $captureStage}else{Write-Information $captureStage -Tags 'LaptopSpecsCaptureStage'}
         $memory=New-Object IO.MemoryStream
-        try {$image.Save($memory,[Drawing.Imaging.ImageFormat]::Png);[pscustomobject]@{Png=[Convert]::ToBase64String($memory.ToArray());Provenance=[pscustomobject]@{Handle=$fresh.Handle;ProcessId=$fresh.ProcessId;Executable=$fresh.Executable;Class=$fresh.Class;SettingsProcessId=$fresh.SettingsProcessId;Category=$Category;DeviceId=$Context.DeviceId;DeviceName=$Context.DeviceName;DeviceManagerSection=$Context.DeviceManagerSection;PrivacyHints=@($(if ($snapshot.Text -match '[\w.+-]+@[\w.-]+\.[a-zA-Z]{2,}|[a-zA-Z]:\\Users\\') {'Visible account or user-path signal'}));GPUIndex=$Context.GPUIndex;WindowsDiskNumber=$Context.WindowsDiskNumber;CapturedAt=(Get-Date).ToUniversalTime().ToString('o');PageVerified=($Mode -eq 'Automatic');PerformancePageProof=$proof;TechnicianPageConfirmedBeforeCapture=[bool]$Context.TechnicianPageConfirmed;TechnicianAssistedGpu=($Category -eq 'GPU' -and $Mode -eq 'Manual');TechnicianGpuIndexConfirmed=[bool]$Context.TechnicianGpuIndexConfirmed;TechnicianAttestedAt=$(if($Category -eq 'GPU' -and $Mode -eq 'Manual' -and $Context.TechnicianPageConfirmed){(Get-Date).ToUniversalTime().ToString('o')}else{$null});EvidenceLabel=$(if($Category -eq 'GPU' -and $Mode -eq 'Manual'){'Genuine Task Manager screenshot — Technician-assisted GPU identity confirmation.'}else{'Genuine utility screenshot'});CaptureMethod=$method;PhysicalWindowBounds=[InspectionCapture]::PhysicalBounds([IntPtr]$Hwnd);VisibleFrameBounds=[InspectionCapture]::VisibleFrame([IntPtr]$Hwnd);Privacy='Private inspection evidence; review before sharing or exporting images';RegionReviewRequired=($method -like '*CopyFromScreen*');PrivacyCrop=$privacyCrop;ProcessCreated=[InspectionCapture]::ProcessCreation($fresh.ProcessId);TargetIntegrity=[InspectionCapture]::Integrity($fresh.ProcessId);CollectorIntegrity=[InspectionCapture]::Integrity($PID);NavigationProviders='UIA semantic controls with bounded MSAA fallback; page content checked'}}} finally {$memory.Dispose();$image.Dispose()}
+        try {$image.Save($memory,[Drawing.Imaging.ImageFormat]::Png);[pscustomobject]@{Png=[Convert]::ToBase64String($memory.ToArray());Provenance=[pscustomobject]@{Owned41=[bool]$Context.Owned41;Handle=$fresh.Handle;ActivationState=$privacyCrop.ActivationState;ProcessId=$fresh.ProcessId;Executable=$fresh.Executable;Class=$fresh.Class;SettingsProcessId=$fresh.SettingsProcessId;Category=$Category;DeviceId=$Context.DeviceId;DeviceName=$Context.DeviceName;DeviceManagerSection=$Context.DeviceManagerSection;PrivacyHints=@($(if ($snapshot.Text -match '[\w.+-]+@[\w.-]+\.[a-zA-Z]{2,}|[a-zA-Z]:\\Users\\') {'Visible account or user-path signal'}));GPUIndex=$Context.GPUIndex;WindowsDiskNumber=$Context.WindowsDiskNumber;CapturedAt=(Get-Date).ToUniversalTime().ToString('o');PageVerified=($Mode -eq 'Automatic');PerformancePageProof=$proof;TechnicianPageConfirmedBeforeCapture=[bool]$Context.TechnicianPageConfirmed;TechnicianAssistedGpu=($Category -eq 'GPU' -and $Mode -eq 'Manual');TechnicianGpuIndexConfirmed=[bool]$Context.TechnicianGpuIndexConfirmed;TechnicianAttestedAt=$(if($Category -eq 'GPU' -and $Mode -eq 'Manual' -and $Context.TechnicianPageConfirmed){(Get-Date).ToUniversalTime().ToString('o')}else{$null});EvidenceLabel=$(if($Category -eq 'GPU' -and $Mode -eq 'Manual'){'Genuine Task Manager screenshot — Technician-assisted GPU identity confirmation.'}else{'Genuine utility screenshot'});CaptureMethod=$method;PhysicalWindowBounds=[InspectionCapture]::PhysicalBounds([IntPtr]$Hwnd);VisibleFrameBounds=[InspectionCapture]::VisibleFrame([IntPtr]$Hwnd);Privacy='Private inspection evidence; review before sharing or exporting images';RegionReviewRequired=($method -like '*CopyFromScreen*');PrivacyCrop=$privacyCrop;RenderedStatus=$rendered;ProcessCreated=[InspectionCapture]::ProcessCreation($fresh.ProcessId);TargetIntegrity=[InspectionCapture]::Integrity($fresh.ProcessId);CollectorIntegrity=[InspectionCapture]::Integrity($PID);NavigationProviders='UIA semantic controls with bounded MSAA fallback; page content checked';PageAlreadyShown=[bool]$script:TaskManagerPageAlreadyShown52}}} finally {$memory.Dispose();$image.Dispose()}
         } catch {throw ('Capture stage '+$captureStage+': '+$_.Exception.Message)}
     }
+    if($Context.Supervised41){return & $capture @args41}
+    Start-Job -ArgumentList $args41 -ScriptBlock $capture
 }
 function Receive-WindowScreenshot($Job) {
     if ($Job.State -ne 'Completed') {throw ('Screenshot failed: '+$Job.ChildJobs[0].JobStateInfo.Reason.Message)}
@@ -348,4 +425,12 @@ function Find-UtilityWindow($Process,$ExpectedName,[int]$TimeoutSeconds=12) {
         Start-Sleep -Milliseconds 200
     } while ((Get-Date) -lt $deadline)
     throw 'Utility missing or ambiguous. Select the intended window manually.'
+}
+# Alpha 5.2: true only when the shown Performance page already passes the acceptance proof for this target.
+function Test-TaskManagerPageAlreadyShown52([IntPtr]$Handle,$Category,$Context) {
+    try {
+        $snapshot=Get-AutomaticReadiness $Handle
+        if(!$snapshot.TaskManagerContent){return $false}
+        return [bool](Get-TaskManagerPageProof16 $Category $snapshot $Context).Ready
+    } catch {return $false}
 }

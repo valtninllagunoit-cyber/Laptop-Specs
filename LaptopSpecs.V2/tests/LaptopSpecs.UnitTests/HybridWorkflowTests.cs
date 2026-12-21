@@ -75,7 +75,7 @@ public sealed class HybridWorkflowTests
     [Fact]public void SelfContainedPackageValidationDetectsTamperingAndMissingRuntime()
     {
         var root=Path.Combine(Path.GetTempPath(),"LaptopSpecs-Package-Tests",Guid.NewGuid().ToString("N"));Directory.CreateDirectory(root);
-        var names=new[]{"LaptopSpecs.exe","LaptopSpecs.runtimeconfig.json","hostfxr.dll","coreclr.dll","PresentationFramework.dll","scripts/Collectors/Invoke-Collector.ps1","scripts/Collectors/Invoke-EvidenceWorker.ps1","scripts/Collectors/AdvancedDisplay3.ps1","scripts/Legacy/Scripts/ConsoleSessionNative.cs","START_LAPTOP_TEST.bat"};
+        var names=new[]{"LaptopSpecs.exe","LaptopSpecs.dll","LaptopSpecs.Core.dll","LaptopSpecs.runtimeconfig.json","hostfxr.dll","coreclr.dll","PresentationFramework.dll","scripts/Collectors/Invoke-Collector.ps1","scripts/Collectors/Invoke-EvidenceWorker.ps1","scripts/Collectors/AdvancedDisplay3.ps1","scripts/Collectors/Providers41.ps1","scripts/Legacy/Scripts/ConsoleSessionNative.cs","scripts/Legacy/Scripts/LaptopSpecs.Capture.dll","START_LAPTOP_TEST.bat"};
         foreach(var name in names){var path=SafePaths.Child(root,name);Directory.CreateDirectory(Path.GetDirectoryName(path)!);File.WriteAllText(path,"SYNTHETIC PACKAGE FIXTURE");}
         var files=names.Select(name=>{var bytes=File.ReadAllBytes(SafePaths.Child(root,name));return new PackageFile(name,bytes.Length,Convert.ToHexString(SHA256.HashData(bytes)));}).ToArray();
         File.WriteAllText(Path.Combine(root,"Package Manifest.json"),JsonSerializer.Serialize(files));Assert.Equal(names.Length,PackageVerifier.Verify(root));
@@ -92,8 +92,8 @@ public sealed class HybridWorkflowTests
         var path=Path.Combine(Path.GetTempPath(),"LaptopSpecs-Hybrid-Tests",Guid.NewGuid().ToString("N"));
         await Assert.ThrowsAsync<InvalidOperationException>(()=>ReportWriter.SaveAsync(path,snapshot,null,default));
         var saved=await ReportWriter.SaveAsync(path,snapshot with{NativeArtifacts=[native with{PrivacyReviewed=true}]},null,default);
-        ReportWriter.Verify(saved.Folder);var metadata=File.ReadAllText(Path.Combine(saved.Folder,"Inspection.json"));Assert.Contains("UNKNOWN preserved",metadata);Assert.Contains("Missing page",metadata);
-        Assert.Single(Directory.GetFiles(Path.Combine(saved.Folder,"Native Reports")));Assert.DoesNotContain("SYNTHETIC PRIVATE NATIVE FILE",metadata);
+        ReportWriter.Verify(saved.Folder);var metadata=File.ReadAllText(Path.Combine(saved.Folder,"Report Data/Inspection.json"));Assert.Contains("UNKNOWN preserved",metadata);Assert.Contains("Missing page",metadata);
+        Assert.Single(Directory.GetFiles(Path.Combine(saved.Folder,"Report Data/Native Reports")));Assert.DoesNotContain("SYNTHETIC PRIVATE NATIVE FILE",metadata);
     }
     [Fact]public async Task TwoGpuRecordsRetainTheirDeviceAndVerificationModeInReport()
     {
@@ -102,6 +102,6 @@ public sealed class HybridWorkflowTests
         var approval=new ApprovalState{SpecificationsReviewed=true,UnresolvedAcknowledged=true,PrivacyPlanApproved=true,FinalAuthorized=true};
         var path=Path.Combine(Path.GetTempPath(),"LaptopSpecs-Hybrid-Tests",Guid.NewGuid().ToString("N"));
         var result=await ReportWriter.SaveAsync(path,new(Guid.NewGuid().ToString("N")[..12],DateTimeOffset.UtcNow,"SYNTHETIC TWO GPU",Hardware(),images,approval,["REQUIRES VERIFICATION"]),null,default);
-        ReportWriter.Verify(result.Folder);var json=File.ReadAllText(Path.Combine(result.Folder,"Screenshot Manifest.json"));Assert.All(targets,t=>Assert.Contains(t.Id,json));Assert.Contains("Technician-assisted",json);Assert.Contains("Automatic",json);Assert.Equal(2,Directory.GetFiles(Path.Combine(result.Folder,"Screenshots")).Length);
+        ReportWriter.Verify(result.Folder);var json=File.ReadAllText(Path.Combine(result.Folder,"Report Data/Screenshot Manifest.json"));Assert.All(targets,t=>Assert.Contains(t.Id,json));Assert.Contains("Technician-assisted",json);Assert.Contains("Automatic",json);Assert.Equal(2,Directory.GetFiles(Path.Combine(result.Folder,"Images")).Length);
     }
 }

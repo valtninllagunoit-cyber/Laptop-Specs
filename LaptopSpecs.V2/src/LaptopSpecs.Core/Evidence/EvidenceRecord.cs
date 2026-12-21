@@ -8,7 +8,10 @@ public sealed record EvidenceRecord(string Id, string Category, string Kind, boo
     DateTimeOffset CapturedUtc, byte[] Png, string SHA256, string IdentityProof, StageResult[] Stages,
     bool Retain = false, bool PrivacyReviewed = false, string ExclusionReason = "Awaiting technician retention decision",
     string? DeviceId = null, string VerificationMode = "Automatic", string? DeviceLabel = null,
-    string RecoveryStatus = "Original", string PrivacyClassification = "Sensitive — unreviewed");
+    string RecoveryStatus = "Original", string PrivacyClassification = "Sensitive — unreviewed",
+    // Alpha 5.1: "Alternative" marks genuine evidence from a fallback utility when the primary page was unavailable or
+    // failed; Explanation is shown beside the image (never drawn on it).
+    string EvidenceRole = "Primary", string? Explanation = null);
 
 public static class PngVerifier
 {

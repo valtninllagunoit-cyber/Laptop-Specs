@@ -1,4 +1,4 @@
-﻿# Isolated bounded jobs, with per-field issues and retained partial observations.
+# Isolated bounded jobs, with per-field issues and retained partial observations.
 function Get-InspectionEnvironment {
     $windows = $null
     try {
@@ -122,10 +122,10 @@ function Invoke-SecurityProbe3([scriptblock]$Query) {
 function Get-CollectionDefinitions {
     [ordered]@{
         Identity={
-            @{System=Read-Observation 'System identity' {Get-CimInstance Win32_ComputerSystem | Select-Object Manufacturer,Model,SystemSKUNumber,SystemType,TotalPhysicalMemory}
+            @{System=Read-Observation 'System identity' {Get-CimInstance Win32_ComputerSystem -OperationTimeoutSec 6 | Select-Object PCSystemType,Manufacturer,Model,SystemSKUNumber,SystemType,TotalPhysicalMemory}
               Product=Read-Observation 'Product' {Get-CimInstance Win32_ComputerSystemProduct | Select-Object Name,Version,SKUNumber}
               Bios=Read-Observation 'BIOS' {Get-CimInstance Win32_BIOS | Select-Object Manufacturer,SMBIOSBIOSVersion,ReleaseDate,SerialNumber}
-              Enclosure=Read-Observation 'Asset tag' {Get-CimInstance Win32_SystemEnclosure | Select-Object SMBIOSAssetTag}}
+              Enclosure=Read-Observation 'Asset tag' {Get-CimInstance Win32_SystemEnclosure -OperationTimeoutSec 6 | Select-Object ChassisTypes,SMBIOSAssetTag}}
         }
         Cpu={@{Processors=@(Read-Observation 'CPU' {Get-CimInstance Win32_Processor | Select-Object Name,Manufacturer,Family,MaxClockSpeed,NumberOfCores,NumberOfLogicalProcessors})}}
         Memory={Get-MemoryCollection}
@@ -147,8 +147,9 @@ function Get-CollectionDefinitions {
         }
         Windows={
             @{OS=Read-Observation 'Windows version' {Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,BuildNumber,InstallDate,OSArchitecture}
-              ReleaseInfo=Read-Observation 'Windows release information' {Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -Name DisplayVersion,CurrentBuildNumber,UBR | Select-Object DisplayVersion,CurrentBuildNumber,UBR}
-              Activation=@(Read-Observation 'Windows activation' {Get-CimInstance SoftwareLicensingProduct -Filter "ApplicationID='55c92734-d682-4d71-983e-d6ec3f16059f'" | Where-Object {$_.PartialProductKey} | Select-Object Name,LicenseStatus})
+              ReleaseInfo=Read-Observation 'Windows release information' {Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -Name DisplayVersion,CurrentBuildNumber,UBR,EditionID | Select-Object DisplayVersion,CurrentBuildNumber,UBR,EditionID}
+              # The hybrid supervisor projects licensing separately after obtaining EditionID.
+              Activation=@()
               PendingRestart=Read-Observation 'Restart indicators' {@{CBS=Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending';WindowsUpdate=Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired';FileRename=[bool](Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager').PendingFileRenameOperations}}
               UpdateVerification='Requires Verification; no online scan performed'}
         }

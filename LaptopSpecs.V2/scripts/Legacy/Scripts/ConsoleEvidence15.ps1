@@ -1,4 +1,4 @@
-﻿function New-EvidencePipe15([string]$Name) {
+function New-EvidencePipe15([string]$Name) {
     if($PSVersionTable.PSVersion.Major -ge 6){Add-Type -AssemblyName System.IO.Pipes.AccessControl}
     $security=New-Object IO.Pipes.PipeSecurity
     $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
@@ -134,6 +134,11 @@ function Get-RegistrationConsoleIdentity16([IntPtr]$Handle,$Frame,$ChildId,$Crea
     if(!$errorText -and (!$hostStable -or (!$ownedClient -and $owner -ne $ExpectedHostId))){$errorText='Visible console is not associated with the owned dedicated host/client; capture rejected'}
     [pscustomobject]@{Owner=$owner;Creation=if($owner -and !$errorText){[InspectionCapture]::ProcessCreation($owner)};Error=$errorText;Visible=$facts.Visible;Class=$facts.Class;Executable=$image;ConsoleProcesses=@($Frame.ConsoleProcesses);ChildIdentityStable=($facts.ChildCreation -eq $Creation);DedicatedHostStable=$hostStable;OwnedClientWindow=$ownedClient}
 }
+# Pure: console host argument prefix by Windows build. Windows 11 (22000+) suppresses the default-terminal
+# handoff so the page stays in the owned classic console; earlier builds have no handoff and no such switch.
+function Get-ConsoleHostPrefix50([int]$Build) {
+    if($Build -ge 22000){'-ForceNoHandoff -- '}else{''}
+}
 function Invoke-ConsoleRegistrationCapture15($Record,$Reports,$StageRelative,[bool]$Assisted=$false) {
     Initialize-CaptureRuntime
     $name='LaptopEvidence-'+[guid]::NewGuid().ToString('N');$nonce=[guid]::NewGuid().ToString('N');$pipe=$null;$child=$null;$consoleHost=$null;$pending=@();$pageHashes=@{}
@@ -148,15 +153,27 @@ function Invoke-ConsoleRegistrationCapture15($Record,$Reports,$StageRelative,[bo
         # Explicit classic console host avoids an ambiguous shared Windows Terminal pane.
         # No Windows default-terminal setting is changed.
         $powershell="$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe"
-        $consoleHost=Start-Process -FilePath "$env:WINDIR\System32\conhost.exe" -ArgumentList ('-ForceNoHandoff -- "'+$powershell+'" '+$arguments) -WorkingDirectory ([Environment]::CurrentDirectory) -WindowStyle Normal -PassThru
+        # Alpha 5.0: "-ForceNoHandoff --" exists only in the Windows 11 console host (default-terminal handoff).
+        # Windows 10 conhost treats it as the program to run, so PowerShell never started on the Intel NUC
+        # (19045; three 20 s pipe timeouts). Windows 10 has no handoff, so a plain command line is equivalent.
+        $diagnostic | Add-Member ConsoleHostArguments (Get-ConsoleHostPrefix50 ([Environment]::OSVersion.Version.Build)) -Force
+        $consoleHost=Start-Process -FilePath "$env:WINDIR\System32\conhost.exe" -ArgumentList ((Get-ConsoleHostPrefix50 ([Environment]::OSVersion.Version.Build))+'"'+$powershell+'" '+$arguments) -WorkingDirectory ([Environment]::CurrentDirectory) -WindowStyle Normal -PassThru
         $consoleHostCreated=[InspectionCapture]::ProcessCreation($consoleHost.Id)
-        if(!$connection.AsyncWaitHandle.WaitOne(20000)){throw 'Dedicated PowerShell console did not connect within deadline'};$pipe.EndWaitForConnection($connection)
+        # Fail fast with the console host's exit code instead of waiting out the deadline when it never started PowerShell.
+        $connected=$false;$waited=[Diagnostics.Stopwatch]::StartNew()
+        while(!$connected -and $waited.ElapsedMilliseconds -lt 20000){
+            $connected=$connection.AsyncWaitHandle.WaitOne(250)
+            if(!$connected -and $consoleHost.HasExited){throw ('Dedicated console host exited (code '+$consoleHost.ExitCode+') before PowerShell connected; Windows build '+[Environment]::OSVersion.Version.Build)}
+        }
+        if(!$connected){throw ('Dedicated PowerShell console did not connect within deadline; Windows build '+[Environment]::OSVersion.Version.Build)};$pipe.EndWaitForConnection($connection)
         $peer=[InspectionConsoleSession]::Peer($pipe.SafePipeHandle.DangerousGetHandle())
         $peerProcess=Get-CimInstance Win32_Process -Filter ('ProcessId='+$peer) -OperationTimeoutSec 3 -ErrorAction Stop
         if(!$peerProcess -or $peerProcess.ParentProcessId -ne $consoleHost.Id -or (Get-ProcessImagePath $peer) -ine $powershell -or [InspectionCapture]::ProcessCreation($consoleHost.Id) -ne $consoleHostCreated){throw 'Dedicated console pipe peer is not the owned PowerShell child'}
         $child=Get-Process -Id $peer -ErrorAction Stop
         $created=[InspectionCapture]::ProcessCreation($child.Id)
         $diagnostic.ConnectedAfterSeconds=[math]::Round($clock.Elapsed.TotalSeconds,3)
+        $traceConsole=$null -ne (Get-Command Write-WorkerStage -CommandType Function -ErrorAction SilentlyContinue)
+        if($traceConsole){Write-WorkerStage 'Console peer verified to command response'}
         $diagnostic.Stage=if($Assisted){'Waiting for technician command entry and execution'}else{'Waiting for dsregcmd execution'}
         $initial=Read-EvidencePipeFrame15 $pipe
         Assert-RegistrationConsoleFrame16 $initial $nonce $child.Id
@@ -170,6 +187,7 @@ function Invoke-ConsoleRegistrationCapture15($Record,$Reports,$StageRelative,[bo
         $expectedPage=1
         $pageCount=0
         while($true){
+            if($traceConsole -and ($expectedPage -eq 1 -or $expectedPage -le $pageCount)){Write-WorkerStage ("Console verification and capture page "+$expectedPage)}
             $diagnostic.Stage=if($Assisted -and $expectedPage -eq 1){'Waiting for console page and technician confirmation'}else{'Waiting for console page'}
             $frame=Read-EvidencePipeFrame15 $pipe
             Assert-RegistrationConsoleFrame16 $frame $nonce $child.Id
@@ -226,6 +244,9 @@ function Invoke-ConsoleRegistrationCapture15($Record,$Reports,$StageRelative,[bo
                 $pageHashes[$pageHash]=$true
                 $p=[pscustomobject]@{Source='Verified PowerShell console';CaptureMethod=$method;Command='dsregcmd /status';RegistrationScope='Device-local registration and current-token user workplace indicators are distinct; no Autopilot cloud or actual MDM enrollment proof';Category='RemoteManagement';PageVerified=$true;ConsoleVerified=$true;ProcessId=$child.Id;ProcessCreated=$created;Handle=$handle.ToInt64();Privilege=$initial.Privilege;CapturedAt=(Get-Date).ToUniversalTime().ToString('o');Page=$frame.Page;PageCount=$frame.PageCount;RegionReviewRequired=($method -like '*CopyFromScreen*');RegionFallbackConsent=($method -like '*CopyFromScreen*');RegionContentReviewed=$false;PrivacyHints=@('Original dsregcmd output can contain account and device identifiers')}
                 $p | Add-Member ExitCode $initial.ExitCode
+                if($frame.PageRole -notin @('PrimaryRegistration','AdditionalRegistration','SupplementalDiagnostics')){throw 'Console presentation role is invalid'}
+                $p | Add-Member PageRole $frame.PageRole
+                $p | Add-Member Sections @($frame.Sections)
                 $p | Add-Member TechnicianConfirmed ([bool]$Assisted)
                 $p | Add-Member EvidenceLabel $(if($Assisted){'Technician-assisted Remote Management console'}else{'Automatically verified Remote Management console'})
                 if($terminal){$p | Add-Member TerminalOwnerProcessId $terminal.Owner;$p | Add-Member TerminalOwnerCreation $terminal.Creation}
