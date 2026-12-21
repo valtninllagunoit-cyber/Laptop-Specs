@@ -80,6 +80,8 @@ NuGet.Config.local
 !/LaptopSpecs.V2/docs/Hybrid-Release-Notes.md
 !/LaptopSpecs.V2/docs/Alpha3-Physical-Test-Checklist.md
 !/LaptopSpecs.V2/docs/Automation-Protocol.md
+!/LaptopSpecs.V2/docs/Alpha54-Release-Notes.md
+!/LaptopSpecs.V2/docs/Alpha54-Physical-Test-Checklist.md
 **/battery-report*.html
 **/Battery Report.html
 **/dsregcmd-status*.txt

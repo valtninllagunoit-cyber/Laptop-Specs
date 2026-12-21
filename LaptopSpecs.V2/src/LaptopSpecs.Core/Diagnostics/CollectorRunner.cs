@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 
@@ -6,7 +6,12 @@ namespace LaptopSpecs.Core.Diagnostics;
 
 public sealed record CollectorResult(int SchemaVersion, string Nonce, string Collector, string Status,
     DateTimeOffset StartedUtc, DateTimeOffset CompletedUtc, double DurationSeconds, bool TimedOut,
-    JsonElement Observations, string[] Warnings, string[] Errors, JsonElement Provenance);
+    JsonElement Observations, string[] Warnings, string[] Errors, JsonElement Provenance)
+{
+    [System.Text.Json.Serialization.JsonIgnore] public double? HostOverheadSeconds {get;init;}
+    // D3 (Alpha 4.8): process creation to the script's first line, measured against the request time.
+    [System.Text.Json.Serialization.JsonIgnore] public double? HostStartSeconds {get;init;}
+}
 
 public static class CollectorContract
 {
@@ -26,8 +31,30 @@ public static class CollectorContract
 
 public sealed class CollectorRunner(string deploymentRoot, string workspace)
 {
+    public static int Concurrency(int processors)=>processors>=4?3:2;
+    public static bool HostWarmUpEnabled {get;set;}=true;
+    private static int warmed;
+    // Alpha 4.8: starts Windows PowerShell once, with no script, no profile and no access to the inspection media, so
+    // its runtime files are in the Windows file cache before the first collectors start. Collects nothing; bounded.
+    public static async Task<double?> WarmUpHostAsync(TimeSpan limit)
+    {
+        if(!HostWarmUpEnabled || Interlocked.Exchange(ref warmed,1)==1)return null;
+        var clock=Stopwatch.StartNew();
+        var start=new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,"WindowsPowerShell","v1.0","powershell.exe"))
+            {UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=Environment.SystemDirectory};
+        foreach(var argument in new[]{"-NoLogo","-NoProfile","-NonInteractive","-Command","exit 0"})start.ArgumentList.Add(argument);
+        using var process=new Process{StartInfo=start};
+        try{if(!process.Start())return null;}catch(Exception e)when(e is System.ComponentModel.Win32Exception or InvalidOperationException){return null;}
+        using var deadline=new CancellationTokenSource(limit);
+        try{await process.WaitForExitAsync(deadline.Token).ConfigureAwait(false);}
+        catch(OperationCanceledException){try{process.Kill(entireProcessTree:true);}catch(InvalidOperationException){}return null;}
+        return clock.Elapsed.TotalSeconds;
+    }
+    public static IEnumerable<string> Scheduled()=>Supported.OrderBy(n=>n switch {"Storage"=>0,"Graphics"=>1,"Identity"=>2,_=>3});
     public static readonly string[] Supported = ["Identity", "Cpu", "Memory", "Storage", "Windows", "Graphics", "Management", "Battery", "Hardware"];
-    public async Task<CollectorResult> RunAsync(string name, TimeSpan timeout, CancellationToken cancellation)
+    public Task<CollectorResult> RunAsync(string name, TimeSpan timeout, CancellationToken cancellation)=>RunAsync(name,timeout,cancellation,null);
+    // Alpha 5.3: librariesLoaded runs once when the host reports that it has read its scripts from the media.
+    public async Task<CollectorResult> RunAsync(string name, TimeSpan timeout, CancellationToken cancellation, Action? librariesLoaded)
     {
         if (!Supported.Contains(name)) throw new ArgumentException("Unsupported collector", nameof(name));
         var nonce = Guid.NewGuid().ToString("N");
@@ -47,7 +74,7 @@ public sealed class CollectorRunner(string deploymentRoot, string workspace)
         using var process = new Process { StartInfo = start };
         if (!process.Start()) throw new IOException("Collector process could not start");
         // Drain both channels even after the capture limit. Neither is the JSON transport.
-        var stdout = DrainAsync(process.StandardOutput);
+        var stdout = DrainAsync(process.StandardOutput, librariesLoaded);
         var stderr = DrainAsync(process.StandardError);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         deadline.CancelAfter(timeout);
@@ -57,7 +84,9 @@ public sealed class CollectorRunner(string deploymentRoot, string workspace)
             await Task.WhenAll(stdout, stderr).ConfigureAwait(false);
             if (process.ExitCode != 0 || !File.Exists(resultPath)) throw new InvalidDataException("Collector exited without its result contract");
             if (new FileInfo(resultPath).Length > 16 * 1024 * 1024) throw new InvalidDataException("Oversized result");
-            return CollectorContract.Parse(await File.ReadAllTextAsync(resultPath, cancellation).ConfigureAwait(false), name, nonce);
+            var result=CollectorContract.Parse(await File.ReadAllTextAsync(resultPath, cancellation).ConfigureAwait(false), name, nonce);
+            return result with {HostOverheadSeconds=Math.Max(0,clock.Elapsed.TotalSeconds-result.DurationSeconds),
+                HostStartSeconds=Math.Clamp((result.StartedUtc-started).TotalSeconds,0,clock.Elapsed.TotalSeconds)};
         }
         catch (OperationCanceledException)
         {
@@ -65,6 +94,19 @@ public sealed class CollectorRunner(string deploymentRoot, string workspace)
             await process.WaitForExitAsync(CancellationToken.None);
             await Task.WhenAll(stdout, stderr);
             if (cancellation.IsCancellationRequested) throw;
+            foreach (var path in Directory.EnumerateFiles(folder, "result.json.partial.*")
+                         .Where(p => long.TryParse(Path.GetExtension(p).TrimStart('.'),out _))
+                         .OrderByDescending(p=>long.Parse(Path.GetExtension(p).TrimStart('.'))))
+            {
+                try
+                {
+                    if (new FileInfo(path).Length > 16 * 1024 * 1024) continue;
+                    var partial = CollectorContract.Parse(await File.ReadAllTextAsync(path,cancellation),name,nonce);
+                    return partial with { Status="Partial", TimedOut=true, DurationSeconds=clock.Elapsed.TotalSeconds,
+                        Warnings=["Worker deadline exceeded. Recovered partial observations."] };
+                }
+                catch(Exception e) when(e is JsonException or InvalidDataException or IOException) { }
+            }
             return Failure("Worker deadline exceeded", true);
         }
         catch (Exception error) when (error is InvalidDataException or JsonException or IOException)
@@ -77,9 +119,21 @@ public sealed class CollectorRunner(string deploymentRoot, string workspace)
             JsonSerializer.SerializeToElement(new { Engine = "C# process supervisor", ExitCode = process.HasExited ? process.ExitCode : (int?)null }));
     }
 
-    private static async Task DrainAsync(StreamReader reader)
+    public const string LibrariesLoadedMarker="LAPTOPSPECS-LIBRARIES-LOADED";
+    // Output is discarded. Only the first 4,096 characters are searched for the exact marker line.
+    private static async Task DrainAsync(StreamReader reader, Action? marker = null)
     {
         var buffer = new char[4096];
-        while (await reader.ReadAsync(buffer) != 0) { /* Discard arbitrary/private stdout and stderr. */ }
+        var head = marker is null ? null : new StringBuilder();
+        int read;
+        while ((read = await reader.ReadAsync(buffer)) != 0)
+        {
+            if (head is null) continue;
+            head.Append(buffer, 0, Math.Min(read, 4096 - head.Length));
+            if (ContainsMarkerLine(head.ToString())) { head = null; marker!(); }
+            else if (head.Length >= 4096) head = null;
+        }
     }
+    public static bool ContainsMarkerLine(string text)=>
+        text.Replace("\r","").Split('\n').SkipLast(1).Any(line=>line==LibrariesLoadedMarker);
 }

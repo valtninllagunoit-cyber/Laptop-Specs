@@ -31,6 +31,7 @@ function Get-BatteryHealth($Design,$Full) {
     }
     $health=100*$f/$d
     if ([double]::IsNaN($health) -or [double]::IsInfinity($health)) { return $null }
+    if($health -lt 0.1){return $health}
     return [math]::Round($health,1)
 }
 function Get-Value($Value) {
@@ -58,6 +59,9 @@ function Get-StorageInventory($Storage) {
     })
     foreach ($d in $disks) {
         $w=@($Storage.WmiDisks | Where-Object { [string]$_.Index -eq [string]$d.Number }) | Select-Object -First 1
+        $conflict=@($disks|Where-Object {[string]$_.Number -eq [string]$d.Number}).Count -gt 1 -or
+            ($d.SerialNumber -and $w.SerialNumber -and ([string]$d.SerialNumber).Trim() -ne ([string]$w.SerialNumber).Trim()) -or
+            @($Storage.WmiDisks|Where-Object {[string]$_.Index -eq [string]$d.Number}).Count -gt 1
         # Enrich a provider's missing fields without mutating original observations.
         $d=[pscustomobject]@{Number=$d.Number;FriendlyName=$(if($d.FriendlyName){$d.FriendlyName}else{$w.Model});SerialNumber=$(if($d.SerialNumber){$d.SerialNumber}else{$w.SerialNumber});UniqueId=$d.UniqueId;Size=$(if($d.Size -gt 0){$d.Size}else{$w.Size});BusType=$(if($d.BusType){$d.BusType}else{$w.InterfaceType});Location=$d.Location;HealthStatus=$d.HealthStatus;OperationalStatus=$d.OperationalStatus}
         # PhysicalDisk DeviceId is not assumed to equal Get-Disk Number.
@@ -83,7 +87,8 @@ function Get-StorageInventory($Storage) {
             $classification='External'
             $kind=if ($d.BusType -eq 'SD' -or $w.MediaType -match '(?i)Removable') {'Removable media'} elseif ($evidence -match '(?i)USB') {'External USB'} else {'External'}
             $reason='External bus, PnP ancestry or removable/enclosure metadata'
-        } elseif ($windows -and $p.Status -eq 'Complete' -and $p.Ancestors -match '(?i)PCI\\|ACPI\\') {
+        } elseif ($conflict) {$reason='Conflicting disk identity across providers'}
+        elseif ($windows -and $p.Status -eq 'Complete' -and $p.Ancestors -match '(?i)PCI\\|ACPI\\') {
             $classification='Internal'; $reason='Windows volume with complete PCI/ACPI ancestry; no external evidence reported'
         } elseif ($d.BusType -in @('NVMe','SATA','ATA','MMC') -and $p.Status -eq 'Complete' -and $p.Ancestors -match '(?i)PCI\\|ACPI\\' -and $w.PNPDeviceID -and $w.MediaType -match '(?i)fixed') {
             $classification='Internal'; $reason='Fixed disk with PCI/ACPI ancestry and no reported external evidence'

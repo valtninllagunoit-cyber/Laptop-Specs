@@ -19,6 +19,10 @@ $fields=@('Advanced display','Desktop mode','Active signal mode','Display 1: Int
 $proof=Get-AdvancedDisplayFields3 $fields;Check ($proof -match '1920' -and $proof -match 'Display 1') 'Actual Advanced Display identity and signal required'
 Check ((Get-AdvancedDisplayFields3 ($fields+@('owner@example.test'))) -eq $proof) 'Account labels excluded from display proof'
 Check ((Get-AdvancedDisplayFields3 ($fields -replace '60.01','75.00')) -ne $proof) 'Changed refresh changes display proof'
+Check (Test-SelectedScreen4 'Display 2: Connected to Demo|1920 x 1080' 2) 'Exact connected display'
+Check (!(Test-SelectedScreen4 'Display 12: Connected to Demo' 2)) 'Different display number rejected'
+Check (!(Test-SelectedScreen4 'Display 2: Connected to Demo|Display 1: Connected to Demo' 2)) 'Ambiguous display rejected'
+Check (!(Test-SelectedScreen4 'Display 2: Internal Display' 2)) 'Selector label alone rejected'
 if(!('InspectionConsoleSession' -as [type])){Add-Type -Path (Join-Path $root 'scripts\Legacy\Scripts\ConsoleSessionNative.cs')}
 Reject {[InspectionConsoleSession]::Peer([IntPtr]::Zero)} 'Invalid console peer handle rejected'
 $receipt=[pscustomobject]@{Status='PASS';PowerShell=$PSVersionTable.PSVersion.ToString();Passed=$checks.Count;Failed=0;Skipped=0;Checks=$checks.ToArray();PhysicalInspectionStarted=$false}

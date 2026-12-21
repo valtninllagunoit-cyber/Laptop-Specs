@@ -1,6 +1,6 @@
 function Get-PortableVolumeIdentity([string]$Root) {
     if (!('InspectionVolumeIdentity' -as [type])) {
-        $nativeSource='using System; using System.Text; using System.Runtime.InteropServices; public static class InspectionVolumeIdentity { [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)] static extern bool GetVolumeNameForVolumeMountPoint(string path,StringBuilder name,int length); public static string Read(string root) {var s=new StringBuilder(1024); if(!GetVolumeNameForVolumeMountPoint(root,s,s.Capacity)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()); return s.ToString();} }'
+        $nativeSource=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'InspectionVolumeIdentity.cs'))
         # Windows PowerShell's compiler otherwise resolves System.dll from the
         # process working directory, which may contain the self-contained .NET
         # application's incompatible facade. Pin its own loaded Framework DLL.

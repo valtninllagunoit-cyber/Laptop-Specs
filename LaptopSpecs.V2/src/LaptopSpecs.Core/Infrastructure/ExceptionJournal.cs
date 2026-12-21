@@ -1,4 +1,5 @@
 using System.Text.Json;
+using LaptopSpecs.Core.Diagnostics;
 
 namespace LaptopSpecs.Core.Infrastructure;
 
@@ -8,7 +9,7 @@ public sealed record ExceptionDetail(string Type, string Message, string? StackT
     string CompleteException, ExceptionDetail[] InnerExceptions)
 {
     public static ExceptionDetail Capture(Exception error) => new(error.GetType().FullName ?? error.GetType().Name,
-        error.Message, error.StackTrace, error.HResult, error.ToString(),
+        CaptureJournal.RedactSecrets(error.Message), error.StackTrace, error.HResult, CaptureJournal.RedactSecrets(error.ToString()),
         error is AggregateException aggregate ? aggregate.InnerExceptions.Select(Capture).ToArray() :
         error.InnerException is null ? [] : [Capture(error.InnerException)]);
 }

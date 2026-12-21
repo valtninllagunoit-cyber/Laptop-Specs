@@ -26,7 +26,7 @@ public sealed class Alpha3WorkflowTests
     [Theory][InlineData("GPU")][InlineData("Storage")][InlineData("Display")]
     public void ActualComboBoxSelectsOnlyMatchingTargetEvidence(string category)=>Sta(()=>
     {
-        var window=new MainWindow(false);var model=(InspectionViewModel)window.DataContext;var first=new CaptureTarget("fixture-one",category,"SYNTHETIC FIRST",[]);var second=new CaptureTarget("fixture-two",category,"SYNTHETIC SECOND",[]);var missing=new CaptureTarget("fixture-missing",category,"NO CAPTURE",[]);
+        var window=new MainWindow(false);window.ShowAdvanced(true);var model=(InspectionViewModel)window.DataContext;var first=new CaptureTarget("fixture-one",category,"SYNTHETIC FIRST",[]);var second=new CaptureTarget("fixture-two",category,"SYNTHETIC SECOND",[]);var missing=new CaptureTarget("fixture-missing",category,"NO CAPTURE",[]);
         Targets(model,first,second,missing);model.SelectedCategory=category;
         var a=Alpha3WorkspaceTests.Image(first.Id,category);var b=Alpha3WorkspaceTests.Image(second.Id,category) with{RecoveryStatus="Recovered fixture"};model.AddEvidence(a);model.AddEvidence(b);
         window.Show();((Expander)window.FindName("DeviceSelection")).IsExpanded=true;window.UpdateLayout();var select=(ComboBox)window.FindName("TargetSelector");
